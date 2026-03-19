@@ -62,8 +62,8 @@ app.post('/rizzing', upload.array('images', 5), async (req, res) => {
       let imageBuffer;
       try {
         imageBuffer = await sharp(inputImagePath)
+          .extract({ left, top, width: cropWidth, height: cropHeight })
           .resize(800, 800, { fit: 'inside', withoutEnlargement: true })
-          .extract({ left, top, width: cropWidth, height: cropWidth })
           .toBuffer();
         await sharp(imageBuffer).toFile(croppedImagePath);
       } catch (cropErr) {
@@ -84,16 +84,51 @@ app.post('/rizzing', upload.array('images', 5), async (req, res) => {
     
     // Using Groq Llama 3 70B for fast, high-quality responses
     const response = await openai.chat.completions.create({
-      model: 'llama3-70b-8192',
+      model: 'llama-3.3-70b-versatile',
       messages: [{ role: 'user', content: prompt }],
       max_tokens: 100,
     });
 
     const rizzLine = response.choices[0].message.content.trim();
-    res.json({ line: rizzLine });
+    res.json({ line: rizzLine, ocrText: allText });
   } catch (err) {
     console.error('Backend error:', err);
     res.status(500).json({ error: 'Something went wrong on our end!' });
+  }
+});
+
+app.post('/generate-line', async (req, res) => {
+  try {
+    const { ocrText, tone } = req.body;
+    if (!ocrText) return res.status(400).json({ error: 'No profile text provided' });
+
+    const apiKey = req.headers['x-api-key'] || process.env.GROQ_API_KEY;
+    if (!apiKey) return res.status(401).json({ error: 'API key required' });
+
+    const openai = new OpenAI({ apiKey, baseURL: 'https://api.groq.com/openai/v1' });
+
+    const toneInstructions = {
+      Witty:      'clever, witty, and uses a smart observation or wordplay',
+      Cheesy:     'playfully cheesy and uses a fun pun related to something in their profile',
+      Direct:     'confident and direct, referencing specifics from their profile',
+      Playful:    'lighthearted and playful, asking a fun question based on their profile',
+      Mysterious: 'introspective and mysterious, sparking curiosity',
+      Bold:       'bold and confident, skipping small talk with a direct proposal',
+    };
+    const toneDesc = toneInstructions[tone] || toneInstructions.Witty;
+
+    const prompt = `Craft a ${toneDesc} opening message for this dating profile context: "${ocrText}". Make it specific to something in their actual profile. Return only the pickup line, no explanations.`;
+
+    const response = await openai.chat.completions.create({
+      model: 'llama-3.3-70b-versatile',
+      messages: [{ role: 'user', content: prompt }],
+      max_tokens: 100,
+    });
+
+    res.json({ line: response.choices[0].message.content.trim() });
+  } catch (err) {
+    console.error('Backend error:', err);
+    res.status(500).json({ error: 'Failed to generate line' });
   }
 });
 
@@ -116,7 +151,7 @@ app.post('/reply', async (req, res) => {
 
     const prompt = `She said: "${text}". Suggest a witty, flirty reply. Return only the reply, no additional text or explanations.`;
     const response = await openai.chat.completions.create({
-      model: 'llama3-70b-8192',
+      model: 'llama-3.3-70b-versatile',
       messages: [{ role: 'user', content: prompt }],
       max_tokens: 100,
     });
@@ -148,7 +183,7 @@ Interests: ${interests ? interests.join(', ') : ''}
 Requirements: Return ONLY the modern, rewritten bio text. Keep it under 2 sentences. Make it stand out.`;
 
     const response = await openai.chat.completions.create({
-      model: 'llama3-70b-8192',
+      model: 'llama-3.3-70b-versatile',
       messages: [{ role: 'user', content: prompt }],
       max_tokens: 150,
     });
