@@ -10,7 +10,9 @@ require('dotenv').config();
 const app = express();
 const upload = multer({ dest: 'uploads/' });
 
-app.use(express.json());// CORS configuration for development and production
+app.use(express.json());
+
+// CORS configuration
 const allowedOrigins = [
   'http://localhost:5173', // Vite dev server
   'http://localhost:3000', // Optional local frontend
@@ -27,56 +29,67 @@ app.use(cors({
   methods: ['GET', 'POST'],
 }));
 
-app.post('/rizzing', upload.single('image'), async (req, res) => {
+app.post('/rizzing', upload.array('images', 5), async (req, res) => {
   try {
-    if (!req.file) {
-      return res.status(400).json({ error: 'No image uploaded' });
+    if (!req.files || req.files.length === 0) {
+      return res.status(400).json({ error: 'No images uploaded' });
     }
 
-    const apiKey = req.headers['x-api-key'] || process.env.DEEPSEEK_API_KEY;
+    const apiKey = req.headers['x-api-key'] || process.env.GROQ_API_KEY;
     if (!apiKey) {
       return res.status(401).json({ error: 'API key required' });
     }
 
     const openai = new OpenAI({
       apiKey,
-      baseURL: 'https://api.deepseek.com',
+      baseURL: 'https://api.groq.com/openai/v1',
     });
 
-    const inputImagePath = req.file.path;
-    const croppedImagePath = `uploads/cropped-${req.file.filename}`;
-    const metadata = await sharp(inputImagePath).metadata();
-    const { width, height } = metadata;
-    const cropWidth = Math.min(600, Math.floor(width * 0.5));
-    const cropHeight = Math.min(400, Math.floor(height * 0.5));
-    const left = Math.max(0, Math.floor((width - cropWidth) / 2));
-    const top = Math.max(0, Math.floor((height - cropHeight) / 2));
+    let allText = '';
 
-    let imageBuffer;
-    try {
-      imageBuffer = await sharp(inputImagePath)
-        .resize(800, 800, { fit: 'inside', withoutEnlargement: true })
-        .extract({ left, top, width: cropWidth, height: cropWidth })
-        .toBuffer();
-      await sharp(imageBuffer).toFile(croppedImagePath);
-    } catch (cropErr) {
-      console.warn('Cropping failed, using original image:', cropErr.message);
-      fs.copyFileSync(inputImagePath, croppedImagePath);
+    for (const file of req.files) {
+      const inputImagePath = file.path;
+      const croppedImagePath = `uploads/cropped-${file.filename}`;
+      const metadata = await sharp(inputImagePath).metadata();
+      const { width, height } = metadata;
+      
+      // Attempting to crop out common top/bottom UI leaving the center profile
+      const cropWidth = Math.min(600, Math.floor(width * 0.5));
+      const cropHeight = Math.min(400, Math.floor(height * 0.5));
+      const left = Math.max(0, Math.floor((width - cropWidth) / 2));
+      const top = Math.max(0, Math.floor((height - cropHeight) / 2));
+
+      let imageBuffer;
+      try {
+        imageBuffer = await sharp(inputImagePath)
+          .resize(800, 800, { fit: 'inside', withoutEnlargement: true })
+          .extract({ left, top, width: cropWidth, height: cropWidth })
+          .toBuffer();
+        await sharp(imageBuffer).toFile(croppedImagePath);
+      } catch (cropErr) {
+        console.warn('Cropping failed, using original image:', cropErr.message);
+        fs.copyFileSync(inputImagePath, croppedImagePath);
+      }
+
+      const { data: { text } } = await Tesseract.recognize(croppedImagePath, 'eng');
+      allText += text + '\n';
+
+      fs.unlinkSync(inputImagePath);
+      fs.unlinkSync(croppedImagePath);
     }
 
-    const { data: { text } } = await Tesseract.recognize(croppedImagePath, 'eng');
-    console.log('OCR Text:', text);
+    console.log('OCR Text (Combined):', allText);
 
-    const prompt = `Craft a casual, flirty opening line for this dating profile: "${text}". Return only the pickup line, no additional text or explanations.`;
+    const prompt = `Craft a casual, flirty opening line for this dating profile context: "${allText}". Return only the pickup line, no additional text or explanations.`;
+    
+    // Using Groq Llama 3 70B for fast, high-quality responses
     const response = await openai.chat.completions.create({
-      model: 'deepseek-chat',
+      model: 'llama3-70b-8192',
       messages: [{ role: 'user', content: prompt }],
-      max_tokens: 50,
+      max_tokens: 100,
     });
 
     const rizzLine = response.choices[0].message.content.trim();
-    fs.unlinkSync(inputImagePath);
-    fs.unlinkSync(croppedImagePath);
     res.json({ line: rizzLine });
   } catch (err) {
     console.error('Backend error:', err);
@@ -91,21 +104,21 @@ app.post('/reply', async (req, res) => {
       return res.status(400).json({ error: 'No conversation text provided' });
     }
 
-    const apiKey = req.headers['x-api-key'] || process.env.DEEPSEEK_API_KEY;
+    const apiKey = req.headers['x-api-key'] || process.env.GROQ_API_KEY;
     if (!apiKey) {
       return res.status(401).json({ error: 'API key required' });
     }
 
     const openai = new OpenAI({
       apiKey,
-      baseURL: 'https://api.deepseek.com',
+      baseURL: 'https://api.groq.com/openai/v1',
     });
 
     const prompt = `She said: "${text}". Suggest a witty, flirty reply. Return only the reply, no additional text or explanations.`;
     const response = await openai.chat.completions.create({
-      model: 'deepseek-chat',
+      model: 'llama3-70b-8192',
       messages: [{ role: 'user', content: prompt }],
-      max_tokens: 50,
+      max_tokens: 100,
     });
 
     const reply = response.choices[0].message.content.trim();
@@ -113,6 +126,37 @@ app.post('/reply', async (req, res) => {
   } catch (err) {
     console.error('Backend error:', err);
     res.status(500).json({ error: 'Failed to generate reply' });
+  }
+});
+
+app.post('/optimize-bio', async (req, res) => {
+  try {
+    const { name, age, job, bio, interests } = req.body;
+    
+    const apiKey = req.headers['x-api-key'] || process.env.GROQ_API_KEY;
+    if (!apiKey) return res.status(401).json({ error: 'API key required' });
+
+    const openai = new OpenAI({
+      apiKey,
+      baseURL: 'https://api.groq.com/openai/v1',
+    });
+
+    const prompt = `Rewrite this dating app bio to be highly attractive, witty, and engaging.
+Name: ${name}, Age: ${age}, Job: ${job}
+Current Bio: ${bio}
+Interests: ${interests ? interests.join(', ') : ''}
+Requirements: Return ONLY the modern, rewritten bio text. Keep it under 2 sentences. Make it stand out.`;
+
+    const response = await openai.chat.completions.create({
+      model: 'llama3-70b-8192',
+      messages: [{ role: 'user', content: prompt }],
+      max_tokens: 150,
+    });
+
+    res.json({ optimizedBio: response.choices[0].message.content.trim() });
+  } catch (err) {
+    console.error('Backend error:', err);
+    res.status(500).json({ error: 'Failed to optimize bio' });
   }
 });
 
